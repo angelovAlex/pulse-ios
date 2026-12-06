@@ -46,6 +46,17 @@ TIMEOUT = 5.0
 _LOCK = threading.Lock()
 _STATE = {}      # entity id -> {"days": {date: {"ok": n, "checks": m, "warn": w}}}
 _LAST = {}       # entity id -> {"state", "detail", "ts"}  - what the widget wants FRESH
+# WHEN the last round FINISHED, in epoch seconds. Not "when was this request":
+# a snapshot that stamps itself at request time claims to be fresh forever, and
+# that is how five hours of stale data went unnoticed on 2026-12-06 while
+# /health answered "ok". `updated` comes from here, and /health turns 503 when
+# a round has not finished in STALE_AFTER seconds.
+_ROUND = {"at": 0.0}
+
+
+def stale_after():
+    """Three rounds plus a margin: one slow entity must not look like death."""
+    return max(90.0, INTERVAL * 3)
 
 
 # ---------------------------------------------------------------- checks
@@ -214,14 +225,23 @@ def snapshot():
     overall = ("down" if "down" in levels else
                "warn" if "warn" in levels else
                "ok" if entities and all(l == "ok" for l in levels) else "unknown")
-    return {"app": "Pulse", "updated": time.time(), "status": overall,
+    return {"app": "Pulse", "updated": _ROUND["at"], "status": overall,
             "counts": {k: levels.count(k) for k in ("ok", "warn", "down", "skip")},
             "days": days, "entities": entities}
 
 
 def worker():
     """Check everything, then sleep. One slow entity costs one timeout, never
-    the whole round."""
+    the whole round.
+
+    THE THREAD MUST NOT BE ABLE TO DIE. On 2026-12-06 it did: the HTTP server
+    kept answering while the state file sat at 02:19 and the grid showed the
+    last values it had, with no traceback in the log. A monitor that stops
+    monitoring and still says "ok" is the worst failure it can have, so each
+    round keeps its own tally of entities checked (`alive`) and the sleep is
+    restarted at the END of a round: the loop can raise, log and go on, but it
+    cannot leave a snapshot claiming a freshness it does not have.
+    """
     while True:
         try:
             for e in load_entities():
@@ -233,8 +253,11 @@ def worker():
             prune()
             with _LOCK:
                 save_state()
+                _ROUND["at"] = time.time()
         except Exception as ex:
-            print("pulse: round failed:", ex, flush=True)
+            print(f"pulse: round failed: {type(ex).__name__}: {ex}", flush=True)
+            import traceback
+            traceback.print_exc()
         time.sleep(INTERVAL)
 
 
@@ -245,6 +268,18 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/pulse.json", "/"):
             body, ctype = json.dumps(snapshot()).encode(), "application/json"
         elif path == "/health":
+            # A health that always says "ok" is not a health: it was "ok" for
+            # five hours on 2026-12-06 while the worker thread was dead.
+            age = time.time() - _ROUND["at"]
+            if age > stale_after():
+                body = f"stale: last round {age / 60:.0f} min ago".encode()
+                ctype = "text/plain"
+                self.send_response(503)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             body, ctype = b"ok", "text/plain"
         else:
             self.send_error(404)
@@ -262,6 +297,12 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     load_state()
+    # Stamp the round clock at startup: the first round takes a moment, and a
+    # monitor that calls ITSELF stale in that moment reports "down" on a healthy
+    # install (seen on 2026-12-06 - Pulse's own /health check got the 503). If
+    # the worker then never finishes a round, it turns stale after the usual
+    # STALE_AFTER, which is the case worth catching.
+    _ROUND["at"] = time.time()
     threading.Thread(target=worker, daemon=True).start()
     print(f"pulse: {len(load_entities())} entities, every {INTERVAL:.0f}s on :{PORT}",
           flush=True)
