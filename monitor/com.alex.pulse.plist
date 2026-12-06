@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.alex.pulse</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>/Users/alex/Projects/gemini-chat/native/Pulse/monitor/pulse_backend.py</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/alex/Projects/gemini-chat/native/Pulse/monitor</string>
+
+    <!-- Start at login and keep it alive: a monitor that is not running is
+         indistinguishable from nothing being wrong, which is the worst failure
+         a monitoring tool can have. exit 1 (a bad config) is also retried,
+         otherwise a typo would leave the widget permanently dark. -->
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+
+    <key>StandardOutPath</key>
+    <string>/tmp/pulse.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/pulse.err.log</string>
+</dict>
+</plist>
