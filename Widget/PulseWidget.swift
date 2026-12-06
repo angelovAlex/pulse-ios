@@ -52,26 +52,25 @@ struct PulseWidgetEntryView: View {
     @Environment(\.widgetFamily) private var family
     var entry: PulseEntry
 
-    /// A widget cannot scroll, so it shows the entities that FIT its box: more,
-    /// smaller tiles on a small square, fewer, larger ones on a large one.
-    private var target: CGFloat {
-        switch family {
-        case .systemSmall: return 62
-        case .systemMedium: return 62
-        default: return 70
-        }
-    }
+    /// Half the previous size (Alex, 2026-12-06: "make them 2 times smaller").
+    /// The SAME size on every family: the grid is square, so a wider box does not
+    /// need more columns, and a tile should not change size between the home
+    /// screen and the app.
+    private var target: CGFloat { 17 }
 
-    private var maxRows: Int {
+    /// How many cells this box can hold, so a long entity list is CUT rather
+    /// than drawn outside the widget. The grid is square, so these are the
+    /// largest n x n that fits each family.
+    private var maxCells: Int {
         switch family {
-        case .systemSmall: return 4
-        case .systemMedium: return 3
-        default: return 6
+        case .systemSmall: return 9     // 3 x 3
+        case .systemMedium: return 16   // 4 x 4
+        default: return 36              // 6 x 6
         }
     }
 
     var body: some View {
-        HeatmapView(report: entry.report, target: target, maxRows: maxRows)
+        HeatmapView(report: entry.report, target: target, maxCells: maxCells)
             .containerBackground(for: .widget) { Color(white: 0.11) }
     }
 }

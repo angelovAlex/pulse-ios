@@ -25,9 +25,9 @@ struct PulseView: View {
                     // and would be wrong on every other device anyway.
                     GeometryReader { geo in
                         HeatmapMosaic(report: report, width: geo.size.width,
-                                      target: 34, gap: 4)
+                                      target: 17, gap: 3)
                     }
-                    .frame(height: mosaicHeight(target: 34, gap: 4))
+                    .frame(height: mosaicHeight(target: 17, gap: 3))
                 }
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -46,16 +46,12 @@ struct PulseView: View {
     }
 
     /// The mosaic is a GeometryReader (it sizes its tiles from the width it is
-    /// given), so the container has to be told a height: the rows of square tiles
-    /// plus their gaps. Measured from the same width the tiles will get, so the
-    /// reservation cannot disagree with the drawing - the first attempt assumed a
-    /// phone width and left one tile hanging outside the card.
+    /// given), so the container has to be told a height: a SQUARE grid, so the
+    /// rows are the same count as the columns, times the tile and its gap.
     private func mosaicHeight(target: CGFloat, gap: CGFloat) -> CGFloat {
-        let count = CGFloat(report?.entities.count ?? 0)
-        let width = UIScreen.main.bounds.width - 56   // card margins + padding
-        let cols = max(1, Int((width + gap) / (target + gap)))
-        let rows = max(1, Int((count / CGFloat(cols)).rounded(.up)))
-        return CGFloat(rows) * (target + gap)
+        let count = max(1, report?.entities.count ?? 1)
+        let side = CGFloat(max(1, Int(Double(count).squareRoot().rounded(.up))))
+        return side * (target + gap)
     }
 
     private var list: some View {
