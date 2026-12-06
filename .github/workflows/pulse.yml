@@ -91,15 +91,21 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath /tmp/compile-check \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
             build | tail -40
           echo "compiles clean against $(xcrun --sdk iphoneos --show-sdk-version)"
 
       - name: Archive, unsigned
+        # The id comments sit ABOVE the step: inside a `run: |` block, a line at
+        # column 0 ends the scalar and the workflow stops parsing.
         run: |
-          # PRODUCT_BUNDLE_IDENTIFIER is set here rather than relying on the
-          # generated project, so the workspace owner can point the build at a
-          # different app id without editing anything.
+          # THE APP'S ID COMES FROM project.yml, NOT FROM A FLAG HERE. Bishop's
+          # workflow sets PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" because it is one
+          # bundle with one id, but on the command line that setting is GLOBAL: on
+          # Pulse it also rewrote the widget's id, so the extension shipped as
+          # com.alex.Pulse and the install died with "The parent bundle has the
+          # same identifier as sub-bundle" (MIInstallerErrorDomain 57,
+          # DuplicateIdentifier). A bundle that CONTAINS a bundle must never be
+          # given its ids by one global flag.
           #
           # CODE_SIGNING_ALLOWED=NO keeps xcodebuild away from the developer
           # portal: no profile is requested, no certificate is created, and the
@@ -110,7 +116,6 @@ jobs:
             -archivePath "$PWD/build/Pulse.xcarchive" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" \
-            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
             archive
 
       - name: Stage the bundle and check what it was built against
