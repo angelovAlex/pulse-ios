@@ -69,6 +69,10 @@ enum PulseAPI {
 
     static var snapshotURL: URL? { URL(string: base + "/pulse.json") }
 
+    /// The last fetch failure, mirrored for the view. Read off the object, not
+    /// fetched from it, so the view can stay a plain function of state.
+    @MainActor static var reason: String { PulseStatus.shared.error }
+
     /// The last report that arrived, kept on disk so a widget refresh on a
     /// network that is down draws yesterday's picture instead of an empty box.
     private static var cacheFile: URL? {
@@ -80,6 +84,16 @@ enum PulseAPI {
         try? JSONDecoder().decode(PulseReport.self, from: data)
     }
 
+    /// The last failure, as the network reported it. A screen that says only
+/// "not connected" hides the one fact that identifies the fault - refused,
+/// timed out, or forbidden by the local-network permission all read the same
+/// from the outside, and only the error text tells them apart.
+@MainActor final class PulseStatus: ObservableObject {
+    static let shared = PulseStatus()
+    @Published var error = ""
+    @Published var reached = false
+}
+
     /// Fetch the live report; on any failure hand back the cached one, so the
     /// caller can tell "nothing is wrong" from "I do not know" only when there
     /// is no cache at all (nil).
@@ -88,9 +102,19 @@ enum PulseAPI {
         var req = URLRequest(url: url)
         req.timeoutInterval = 8
         req.cachePolicy = .reloadIgnoringLocalCacheData
-        URLSession.shared.dataTask(with: req) { data, _, _ in
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            let failure = error?.localizedDescription
+                ?? (response as? HTTPURLResponse).map { "HTTP \($0.statusCode)" }
             guard let data, let fresh = report(data) else {
+                Task { @MainActor in
+                    PulseStatus.shared.reached = false
+                    PulseStatus.shared.error = failure ?? "unreadable reply"
+                }
                 return completion(cached())
+            }
+            Task { @MainActor in
+                PulseStatus.shared.reached = true
+                PulseStatus.shared.error = ""
             }
             try? data.write(to: cacheFile ?? URL(fileURLWithPath: "/dev/null"))
             completion(fresh)

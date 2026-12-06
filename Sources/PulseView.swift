@@ -65,9 +65,17 @@ struct PulseView: View {
     }
 
     private var footer: some View {
-        Text(report == nil ? "Not connected to \(PulseAPI.base)"
-                           : "Updated \(stamp) · \(PulseAPI.base)")
-            .font(.caption2).foregroundStyle(PulsePalette.ink)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(report == nil ? "Not connected to \(PulseAPI.base)"
+                               : "Updated \(stamp) · \(PulseAPI.base)")
+            // The network's own words. Without this, "not connected" is the
+            // same screen for a refused port, a DNS failure and iOS denying the
+            // local-network permission, and there is nothing to act on.
+            if !PulseAPI.reason.isEmpty {
+                Text(PulseAPI.reason).foregroundStyle(.orange)
+            }
+        }
+        .font(.caption2).foregroundStyle(PulsePalette.ink)
     }
 
     private var stamp: String {
