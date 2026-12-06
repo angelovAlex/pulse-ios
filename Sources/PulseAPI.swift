@@ -19,37 +19,20 @@ import Foundation
 
 /// One entity's day, from the widget's point of view: a share of good checks
 /// (0...1), or nil when that entity was not watched that day at all.
-typealias PulseSeries = [Double?]
 
 struct PulseEntity: Identifiable, Decodable {
     let id: String
     let name: String
-    /// ok | warn | down | skip | unknown - the entity's state on the LAST check.
+    /// ok | warn | down | skip | unknown - the result of the LAST check.
     let level: String
     let detail: String
-    let series: PulseSeries
 }
 
 struct PulseReport: Decodable {
     let status: String            // ok | warn | down | unknown, for the whole picture
-    let days: [String]            // oldest first, "2026-12-06"
     let entities: [PulseEntity]
     var updated: Double = 0
     var counts: [String: Int] = [:]
-
-    /// The entity's own share for the newest day it has a value for.
-    /// -1 = not watched, 0 = a day that went bad (nothing good), 1...4 = good.
-    /// The 0 case MUST stay reachable: without it a day that failed every check
-    /// is drawn the same pale blue as one that barely answered, and the grey
-    /// cross that says "this is broken" never appears at all.
-    static func level(for share: Double?) -> Int {
-        guard let s = share else { return -1 }
-        if s >= 0.999 { return 4 }
-        if s >= 0.75 { return 3 }
-        if s >= 0.5 { return 2 }
-        if s > 0 { return 1 }
-        return 0
-    }
 }
 
 enum PulseAPI {
@@ -83,16 +66,6 @@ enum PulseAPI {
     static func report(_ data: Data) -> PulseReport? {
         try? JSONDecoder().decode(PulseReport.self, from: data)
     }
-
-    /// The last failure, as the network reported it. A screen that says only
-/// "not connected" hides the one fact that identifies the fault - refused,
-/// timed out, or forbidden by the local-network permission all read the same
-/// from the outside, and only the error text tells them apart.
-@MainActor final class PulseStatus: ObservableObject {
-    static let shared = PulseStatus()
-    @Published var error = ""
-    @Published var reached = false
-}
 
     /// Fetch the live report; on any failure hand back the cached one, so the
     /// caller can tell "nothing is wrong" from "I do not know" only when there
@@ -136,4 +109,15 @@ enum PulseAPI {
         if warn > 0 { return "\(warn) warn" }
         return "all ok"
     }
+}
+
+/// The last failure, as the network reported it. A screen that says only "not
+/// connected" hides the one fact that identifies the fault - a refused port, a
+/// timeout and the local-network permission all read the same from outside, and
+/// only the error text tells them apart. Outside PulseAPI on purpose: a type
+/// nested in the enum would not be visible to the view.
+@MainActor final class PulseStatus: ObservableObject {
+    static let shared = PulseStatus()
+    @Published var error = ""
+    @Published var reached = false
 }

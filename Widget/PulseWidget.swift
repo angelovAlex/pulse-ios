@@ -52,35 +52,26 @@ struct PulseWidgetEntryView: View {
     @Environment(\.widgetFamily) private var family
     var entry: PulseEntry
 
-    private var columns: Int {
+    /// A widget cannot scroll, so it shows the entities that FIT its box: more,
+    /// smaller tiles on a small square, fewer, larger ones on a large one.
+    private var target: CGFloat {
         switch family {
-        case .systemSmall: return 7
-        case .systemMedium: return 14
-        default: return 30
+        case .systemSmall: return 62
+        case .systemMedium: return 62
+        default: return 70
         }
     }
 
-    /// Rows: the number of entities that fit the height left after the header,
-    /// so a small widget shows the first few rather than clipping them.
-    private var rows: Int? {
+    private var maxRows: Int {
         switch family {
         case .systemSmall: return 4
-        case .systemMedium: return 4
-        default: return nil
-        }
-    }
-
-    private var cell: CGFloat {
-        switch family {
-        case .systemSmall: return 11
-        case .systemMedium: return 12
-        default: return 13
+        case .systemMedium: return 3
+        default: return 6
         }
     }
 
     var body: some View {
-        HeatmapView(report: entry.report, columns: columns, rows: rows,
-                    showsLabels: family != .systemSmall, cell: cell)
+        HeatmapView(report: entry.report, target: target, maxRows: maxRows)
             .containerBackground(for: .widget) { Color(white: 0.11) }
     }
 }
@@ -108,16 +99,12 @@ struct PulseWidgetBundle: WidgetBundle {
 /// can be mistaken for real data (the app always passes a fetched report).
 enum PulsePreview {
     static var report: PulseReport {
-        let days = (0..<35).map { _ in "2026-12-06" }
-        let names = ["Bishop", "Ollama", "Disk", "GitHub"]
+        let names = ["Bishop", "Ollama", "Disk", "GitHub", "node :3111", "Internet", "Pulse"]
         let entities = names.enumerated().map { i, name in
             PulseEntity(id: "\(i)", name: name,
-                        level: i == 0 ? "down" : "ok",
-                        detail: i == 0 ? "connection refused" : "ok",
-                        series: (0..<35).map { d in
-                            d % 11 == 3 ? 0.0 : Double(4 + (d + i) % 3) / 4.0
-                        })
+                        level: i == 3 ? "down" : i == 2 ? "warn" : "ok",
+                        detail: i == 3 ? "connection refused" : "ok")
         }
-        return PulseReport(status: "down", days: days, entities: entities)
+        return PulseReport(status: "down", entities: entities)
     }
 }

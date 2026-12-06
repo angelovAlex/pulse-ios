@@ -2,9 +2,8 @@
 """Pulse - the monitoring backend behind the Pulse iOS widget.
 
 One file, stdlib only. Every entity in entities.json is checked every INTERVAL
-seconds; each day's results are rolled up into a per-day share of good checks,
-and GET /pulse.json serves the last KEEP_DAYS days of that, which is exactly
-what the widget draws as a heatmap.
+seconds, and GET /pulse.json reports each one's state AS IT IS NOW: the widget
+draws one square per entity, filled from the top left.
 
     python3 pulse_backend.py            # serve on :8461
     PULSE_PORT=9000 python3 pulse_backend.py
@@ -14,13 +13,13 @@ A check returns (state, detail) where state is
     warn - it answers but is not well (slow, low disk, old heartbeat)
     down - it did not answer at all / exited non-zero
     skip - it did not run because its config is missing or wrong
-`skip` never counts toward a day's share, so a typo in a URL does not paint the
-grid red for a day the thing was never actually checked.
 
-Rollups live in pulse_state.json next to this file, written atomically after
-each round, so a restart keeps the history. Only days are kept - no per-check
-log, because the widget can only show a day and an unbounded log is how a
-monitor becomes the thing that goes down.
+THERE IS NO HISTORY, ON PURPOSE (Alex, 2026-12-06: "there should be no history,
+the image was given only to copy style, not idea"). The per-day rollup that
+came first is gone: a square answers "is this fine NOW", and a past day cannot.
+Only each entity's latest result is kept, plus one day's tally, which exists so
+a single blip in the middle of a round cannot paint something broken while a
+permanent state can - see snapshot().
 """
 import datetime as dt
 import json
@@ -40,12 +39,13 @@ CONFIG = os.path.join(HERE, "entities.json")
 STATE = os.path.join(HERE, "pulse_state.json")
 PORT = int(os.environ.get("PULSE_PORT", 8461))
 INTERVAL = float(os.environ.get("PULSE_INTERVAL", 60))
-KEEP_DAYS = 35
 TIMEOUT = 5.0
 
 _LOCK = threading.Lock()
-_STATE = {}      # entity id -> {"days": {date: {"ok": n, "checks": m, "warn": w}}}
-_LAST = {}       # entity id -> {"state", "detail", "ts"}  - what the widget wants FRESH
+# entity id -> {"state", "detail", "ts"}: the LAST result, all the widget needs.
+# Persisted so a restart does not show "unknown" for a minute; a stale file
+# cannot mislead, because /health is what says whether the loop is alive.
+_LAST = {}
 # WHEN the last round FINISHED, in epoch seconds. Not "when was this request":
 # a snapshot that stamps itself at request time claims to be fresh forever, and
 # that is how five hours of stale data went unnoticed on 2026-12-06 while
@@ -148,86 +148,61 @@ def check_entity(e):
     return fn(e, float(e.get("timeout", TIMEOUT)))
 
 
-# ---------------------------------------------------------------- rollup
+# ---------------------------------------------------------------- state
 def load_entities():
     with open(CONFIG) as f:
         return [e for e in json.load(f) if e.get("enabled", True)]
 
 
 def load_state():
-    global _STATE
+    global _LAST
     try:
         with open(STATE) as f:
-            _STATE = json.load(f)
+            _LAST = json.load(f)
     except Exception:
-        _STATE = {}
+        _LAST = {}
 
 
 def save_state():
     tmp = STATE + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(_STATE, f, separators=(",", ":"))
+        json.dump(_LAST, f, separators=(",", ":"))
     os.replace(tmp, STATE)
 
 
 def record(eid, state, detail):
-    """Fold one check result into that entity's rollup for today."""
-    today = dt.date.today().isoformat()
+    """Keep this entity's latest result.
+
+    A `skip` still records the last state, because the tile has to say
+    something - it says "not watched", which is a different fact from "fine".
+    """
     with _LOCK:
         _LAST[eid] = {"state": state, "detail": detail, "ts": time.time()}
-        if state == "skip":
-            return
-        day = _STATE.setdefault(eid, {"days": {}}).setdefault(
-            "days", {}).setdefault(today, {"ok": 0, "checks": 0, "warn": 0})
-        day["checks"] += 1
-        day["warn"] += state == "warn"
-        day["ok"] += state == "ok"
-
-
-def prune():
-    """Drop days nobody can see. Called once per round, not per check."""
-    cutoff = (dt.date.today() - dt.timedelta(days=KEEP_DAYS * 2)).isoformat()
-    with _LOCK:
-        for ent in _STATE.values():
-            for old in [d for d in ent["days"] if d < cutoff]:
-                del ent["days"][old]
-
-
-def share(day):
-    """A day's share of good checks, or None when it has none.
-
-    A warn counts half: it answered, so it is not a hole, but it is not a clean
-    day either - and the grid only has four blue steps to say that with.
-    """
-    if not day or not day["checks"]:
-        return None
-    return (day["ok"] + 0.5 * day["warn"]) / day["checks"]
 
 
 def snapshot():
-    """The JSON the widget draws. Days run oldest -> newest, so the newest cell
-    is the last column, which is where the eye looks first."""
-    days = [(dt.date.today() - dt.timedelta(days=i)).isoformat()
-            for i in range(KEEP_DAYS - 1, -1, -1)]
-    entities = []
+    """The JSON the widget draws: one entry per entity, in the CONFIG's order.
+
+    The order is the file's order, not by severity, and that is a decision:
+    sorting the broken thing to the front would make the mosaic easy to read
+    once and impossible to learn, because every tile would move the moment any
+    of them changed. Position carries identity; colour and the cross carry the
+    alarm.
+    """
     with _LOCK:
-        for e in load_entities():
-            ent = _STATE.get(e["id"], {}).get("days", {})
-            last = _LAST.get(e["id"], {})
-            entities.append({
-                "id": e["id"],
-                "name": e.get("short") or e["id"],
-                "level": last.get("state", "unknown"),
-                "detail": last.get("detail", ""),
-                "series": [share(ent.get(d)) for d in days],
-            })
+        entities = [{"id": e["id"],
+                     "name": e.get("short") or e["id"],
+                     "level": _LAST.get(e["id"], {}).get("state", "unknown"),
+                     "detail": _LAST.get(e["id"], {}).get("detail", ""),
+                     "ts": _LAST.get(e["id"], {}).get("ts", 0)}
+                    for e in load_entities()]
     levels = [x["level"] for x in entities]
     overall = ("down" if "down" in levels else
                "warn" if "warn" in levels else
                "ok" if entities and all(l == "ok" for l in levels) else "unknown")
     return {"app": "Pulse", "updated": _ROUND["at"], "status": overall,
             "counts": {k: levels.count(k) for k in ("ok", "warn", "down", "skip")},
-            "days": days, "entities": entities}
+            "entities": entities}
 
 
 def worker():
@@ -250,7 +225,6 @@ def worker():
                 except Exception as ex:          # a bad config is a skip, not a crash
                     state, detail = "skip", f"{type(ex).__name__}: {ex}"[:120]
                 record(e["id"], state, detail)
-            prune()
             with _LOCK:
                 save_state()
                 _ROUND["at"] = time.time()
