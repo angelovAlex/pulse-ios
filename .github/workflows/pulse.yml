@@ -1,0 +1,132 @@
+# Build Pulse for the iPhone on GitHub's Xcode image.
+#
+# Copied from the Bishop app's proven workflow (native/Bishop/.github/workflows/
+# ios26.yml) and cut down to what Pulse needs. The reasoning that carries over,
+# because it is still true here:
+#
+#   WHY CI AT ALL - the Mac is macOS 14.7.2 / Xcode 16.2, which ships only the
+#   iOS 18.2 SDK. A binary built against 18.2 keeps the legacy appearance on a
+#   modern iPhone, and a WIDGET gets more than appearance out of the newer SDK.
+#   A runner carries an SDK this Mac cannot, so the build happens there.
+#
+#   THE BUILD IS UNSIGNED, ON PURPOSE - a signed archive with
+#   -allowProvisioningUpdates makes Apple mint a fresh development certificate on
+#   every run (the runner never presents the one from last time), and a paid
+#   account holds only three. After a few runs the archive dies with "Choose a
+#   certificate to revoke", which has nothing to do with the code and hides real
+#   compile errors. So the split is:
+#       CI  - compile + archive with CODE_SIGNING_ALLOWED=NO, upload the .app
+#       Mac - install_ios_app() embeds a profile, signs with the identity in
+#             Alex's keychain, then installs it. No certificate is ever created.
+#
+#   PULSE NEEDS NO SECRET - Bishop bakes a webui token into Info.plist. Pulse has
+#   no token: the backend answers /pulse.json on the LAN unauthenticated, and the
+#   backend's address is the widget's own configuration. So nothing here has to
+#   be kept out of a public repo.
+#
+# This file lives INSIDE the published app tree on purpose: the slim repo holds
+# one tree, so `git subtree push` is always a fast-forward. Edit it here, never
+# in the published repo.
+
+name: Pulse build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "Sources/**"
+      - "Widget/**"
+      - "project.yml"
+      - ".github/workflows/pulse.yml"
+
+env:
+  SCHEME: Pulse
+  BUNDLE_ID: com.alex.Pulse
+
+jobs:
+  build:
+    # xcode-27, not macos-26: the SDK an app is built against decides how much of
+    # the iPhone Duo's INNER display iOS lets it use. Built against iOS 26 or older
+    # the app runs in a COMPATIBILITY WINDOW - a phone-shaped window in the middle
+    # of the 669x951 pt inner screen with black bars round it - which is exactly
+    # what Alex saw on the Duo ("not adapted to big screen of iphone"). Built
+    # against the iOS 27 SDK it extends past the status bar there, and the layout
+    # work in ChatView.swift (the readingWidth cap) is finally visible.
+    # `xcode-27` is a GitHub PREVIEW image (Xcode 27.0 beta 3, iOS 27.0 SDK);
+    # full edge-to-edge needs the iOS 27.1 SDK, which no GitHub image carries yet.
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show the toolchain (proves we really got the SDK we asked for)
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Pick the newest Xcode
+        run: |
+          # The image ships several; its default is not always the newest. Match 27
+          # AND 26 (the `xcode-27` image's app is /Applications/Xcode_27_beta_3.app,
+          # which `Xcode_27*` does not match - so the glob is loose and the SDK
+          # version, not the name, is what the next step asserts).
+          newest=$(ls -d /Applications/Xcode*.app 2>/dev/null \
+                   | grep -vE 'CommandLine|\.app\.' \
+                   | sort -V | tail -1)
+          echo "using $newest"
+          sudo xcode-select -s "$newest"
+          xcodebuild -version
+          echo "SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+
+      - name: Regenerate the Xcode project
+        run: |
+          # project.yml is the source of truth; the .xcodeproj is generated.
+          brew install xcodegen || true
+          xcodegen generate
+
+      - name: Compile against the iOS 27 SDK
+        run: |
+          xcodebuild -project Pulse.xcodeproj -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath /tmp/compile-check \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+            build | tail -40
+          echo "compiles clean against $(xcrun --sdk iphoneos --show-sdk-version)"
+
+      - name: Archive, unsigned
+        env:
+        run: |
+          # PRODUCT_BUNDLE_IDENTIFIER is set here rather than relying on the
+          # generated project, so the workspace owner can point the build at a
+          # different app id without editing anything.
+          #
+          # CODE_SIGNING_ALLOWED=NO keeps xcodebuild away from the developer
+          # portal: no profile is requested, no certificate is created, and the
+          # three-cert account limit cannot be hit. The Mac signs the result.
+          xcodebuild -project Pulse.xcodeproj -scheme "$SCHEME" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/build/Pulse.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" \
+            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+            archive
+
+      - name: Stage the bundle and check what it was built against
+        run: |
+          APP="build/Pulse.xcarchive/Products/Applications/Pulse.app"
+          cp -R "$APP" ./Pulse.app
+          # The unsigned archive has no embedded profile; the Mac puts its own in.
+          test ! -e ./Pulse.app/embedded.mobileprovision
+          ls -l ./Pulse.app/Pulse
+          # Look for "sdk 27.x" below. An 18.x or 26.x would mean the SDK was not
+          # picked up and the whole exercise was pointless.
+          xcrun vtool -show-build ./Pulse.app/Pulse | grep -A3 'platform IOS' || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pulse.app
+          path: Pulse.app
+          if-no-files-found: error

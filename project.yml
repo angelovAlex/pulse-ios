@@ -1,0 +1,66 @@
+name: Pulse
+options:
+  bundleIdPrefix: com.alex
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    # V2QLY6F32J is Alex's personal team; its wildcard profile (valid to
+    # 2027-07-29) already lists every phone. CI builds UNSIGNED and the Mac
+    # signs, so this team is only ever used locally.
+    DEVELOPMENT_TEAM: V2QLY6F32J
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  Pulse:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - target: PulseWidgetExt
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: Pulse
+        CFBundleShortVersionString: "1.0"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: Pulse checks your Mac's systems on the local network.
+
+  # The extension is embedded in the app's PlugIns. Everything here is needed
+  # for it to be a real widget: its OWN Info.plist with NSExtensionPointIdentifier,
+  # and its own bundle id, which must be a CHILD of the app's (the wildcard
+  # profile covers both).
+  PulseWidgetExt:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Widget
+      - Sources/Heatmap.swift
+      - Sources/PulseAPI.swift
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleDisplayName: Pulse
+        CFBundleShortVersionString: "1.0"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: Pulse checks your Mac's systems on the local network.
+    settings:
+      base:
+        SKIP_INSTALL: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
+        # MUST be a dot-child of the app's id. xcodegen's bundleIdPrefix
+        # concatenation would make it "com.alex.PulseWidgetExt", which the
+        # installer rejects with "Mismatched bundle IDs" - the check is a
+        # prefix followed by a '.', not a string prefix. The wildcard profile
+        # V2QLY6F32J.* covers this id too.
+        PRODUCT_BUNDLE_IDENTIFIER: com.alex.Pulse.WidgetExt
