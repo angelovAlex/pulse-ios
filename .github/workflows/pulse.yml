@@ -96,7 +96,6 @@ jobs:
           echo "compiles clean against $(xcrun --sdk iphoneos --show-sdk-version)"
 
       - name: Archive, unsigned
-        env:
         run: |
           # PRODUCT_BUNDLE_IDENTIFIER is set here rather than relying on the
           # generated project, so the workspace owner can point the build at a
