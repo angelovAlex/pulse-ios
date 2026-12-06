@@ -93,17 +93,94 @@ struct PulseWidgetBundle: WidgetBundle {
     }
 }
 
-/// A fixed, plausible picture for the gallery and for SwiftUI previews - it
-/// exists so the widget looks like itself before any network call, never so it
-/// can be mistaken for real data (the app always passes a fetched report).
+/// The gallery picture and the placeholder, so the widget looks like itself
+/// before any network call. It is built from the SHARED samples in
+/// PulseAPI.swift, never so it can be mistaken for real data.
 enum PulsePreview {
-    static var report: PulseReport {
-        let names = ["Bishop", "Ollama", "Disk", "GitHub", "node :3111", "Internet", "Pulse"]
-        let entities = names.enumerated().map { i, name in
-            PulseEntity(id: "\(i)", name: name,
-                        level: i == 3 ? "down" : i == 2 ? "warn" : "ok",
-                        detail: i == 3 ? "connection refused" : "ok")
-        }
-        return PulseReport(status: "down", entities: entities)
+    static var report: PulseReport { PulseSample.oneDown }
+}
+
+// MARK: - Previews
+//
+// What these are for: playing with the widget's style without a phone, a build,
+// or a network. Both schemes are needed - a widget preview only shows the real
+// face inside its own container when the family is set, and `#Preview(as:)` is
+// the only way to get the home-screen padding and the container background.
+
+#Preview("Widget - small", as: .systemSmall) {
+    PulseWidget()
+} timeline: {
+    PulseEntry(date: .now, report: PulseSample.oneWarn)
+    PulseEntry(date: .now, report: PulseSample.allOK)
+}
+
+#Preview("Widget - medium", as: .systemMedium) {
+    PulseWidget()
+} timeline: {
+    PulseEntry(date: .now, report: PulseSample.sixteen)
+}
+
+#Preview("Widget - large", as: .systemLarge) {
+    PulseWidget()
+} timeline: {
+    PulseEntry(date: .now, report: PulseSample.sixteen)
+}
+
+#Preview("Widget - nothing watched", as: .systemSmall) {
+    PulseWidget()
+} timeline: {
+    PulseEntry(date: .now, report: PulseSample.empty)
+}
+
+/// The FACE at a chosen size, free of widget-container rules: this is the one to
+/// use while changing gaps and tile sizes, because it redraws immediately as the
+/// numbers change.
+#Preview("Face - style board") {
+    VStack(alignment: .leading, spacing: 22) {
+        HeatmapView(report: PulseSample.oneDown, target: 17, maxCells: 9)
+            .frame(width: 155, height: 155)
+            .padding(14)
+            .background(Color(white: 0.11))
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+
+        HeatmapView(report: PulseSample.sixteen, target: 17, maxCells: 16)
+            .frame(width: 329, height: 155)
+            .padding(14)
+            .background(Color(white: 0.11))
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+
+        HeatmapView(report: PulseSample.empty, target: 17, maxCells: 9)
+            .frame(width: 155, height: 155)
+            .padding(14)
+            .background(Color(white: 0.11))
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
+    .padding(20)
+    .background(Color.black)
+}
+
+/// The whole palette on one screen - the colours are sampled constants, so when
+/// one of them looks wrong the fastest way to judge a replacement is to see them
+/// side by side at the size they will actually be drawn.
+#Preview("Palette") {
+    let rows: [(String, Color)] = [
+        ("ok (mid blue)", PulsePalette.ok),
+        ("warn (deep blue)", PulsePalette.warn),
+        ("down / empty (slate)", PulsePalette.empty),
+        ("good[0] lightest", PulsePalette.good[0]),
+        ("good[3] darkest", PulsePalette.good[3]),
+    ]
+    return VStack(alignment: .leading, spacing: 12) {
+        ForEach(rows, id: \.0) { name, c in
+            HStack(spacing: 12) {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(c).frame(width: 17, height: 17)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(c).frame(width: 74, height: 74)
+                Text(name).font(.footnote).foregroundStyle(.white)
+            }
+        }
+    }
+    .padding(20)
+    .background(Color.black)
 }

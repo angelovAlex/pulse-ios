@@ -76,9 +76,16 @@ struct HeatmapHeader: View {
             Image(systemName: "bolt.fill")
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(.white)
+                .layoutPriority(1)
             Text("Pulse")
                 .font(.system(size: size * 1.15, weight: .semibold))
                 .foregroundStyle(.white)
+                // Without this the title broke mid-word ("Pul / se") as soon as
+                // the badge was wide: SwiftUI will wrap a Text to keep a HStack
+                // from overflowing, and a home-screen widget has ~155 pt.
+                .lineLimit(1)
+                .fixedSize()
+                .layoutPriority(2)
             if let r = report {
                 Text(PulseAPI.summary(r))
                     .font(.system(size: max(9, size * 0.75), weight: .semibold))
@@ -86,12 +93,17 @@ struct HeatmapHeader: View {
                     .padding(.horizontal, size * 0.6)
                     .padding(.vertical, size * 0.22)
                     .background(Capsule().fill(Color.white.opacity(0.14)))
+                    // Truncated rather than allowed to push the title out: the
+                    // count is repeated nowhere, but a half word is worse.
                     .lineLimit(1)
+                    .fixedSize()
+                    .layoutPriority(0)
             }
             Spacer(minLength: 4)
             Circle()
                 .fill(PulsePalette.status(report?.status ?? "unknown"))
                 .frame(width: size, height: size)
+                .layoutPriority(1)
         }
     }
 }

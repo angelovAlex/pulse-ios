@@ -111,6 +111,51 @@ enum PulseAPI {
     }
 }
 
+/// Hand-written reports for Xcode previews and for the widget gallery.
+///
+/// They live in the SHARED file on purpose: the app target and the widget
+/// target compile this, so style can be worked on in either without a network
+/// call, and there is exactly one set of samples rather than two that drift.
+///
+/// These are never fetched and never written to the cache - a preview that
+/// showed them as real data would be a preview that lies about what is wrong.
+enum PulseSample {
+    static func report(_ levels: [String]) -> PulseReport {
+        let names = ["Bishop", "Pulse", "Ollama", "node :3111", "Disk",
+                     "Internet", "GitHub", "Backup", "Camera", "Mail"]
+        let entities = levels.enumerated().map { i, level in
+            PulseEntity(id: "\(i)",
+                        name: i < names.count ? names[i] : "sys\(i)",
+                        level: level, detail: "sample")
+        }
+        let counts = Dictionary(grouping: levels, by: { $0 }).mapValues(\.count)
+        let status = levels.contains("down") ? "down"
+                   : levels.contains("warn") ? "warn"
+                   : levels.allSatisfy { $0 == "ok" } ? "ok" : "unknown"
+        return PulseReport(status: status, entities: entities, updated: 0, counts: counts)
+    }
+
+    /// Everything fine - the quiet home screen, the most common state.
+    static var allOK: PulseReport { report(["ok", "ok", "ok", "ok", "ok", "ok", "ok"]) }
+    /// One thing is not right: the case the widget exists for.
+    static var oneWarn: PulseReport {
+        report(["ok", "ok", "ok", "warn", "ok", "ok", "ok"])
+    }
+    /// Something is broken, with a grid that still has empty cells.
+    static var oneDown: PulseReport {
+        report(["ok", "down", "ok", "warn", "ok", "ok", "ok"])
+    }
+    /// A full 4 x 4: what a Medium widget looks like once he watches 16 systems.
+    static var sixteen: PulseReport {
+        report(["ok", "ok", "warn", "ok", "ok", "ok", "ok", "down",
+                "ok", "ok", "ok", "ok", "ok", "warn", "ok", "ok"])
+    }
+    /// Nothing watched yet - the state a fresh install shows.
+    static var empty: PulseReport {
+        PulseReport(status: "unknown", entities: [], updated: 0, counts: [:])
+    }
+}
+
 /// The last failure, as the network reported it. A screen that says only "not
 /// connected" hides the one fact that identifies the fault - a refused port, a
 /// timeout and the local-network permission all read the same from outside, and
