@@ -10,7 +10,13 @@ import SwiftUI
 struct PulseApp: App {
     var body: some Scene {
         WindowGroup {
-            PulseView()
+            // A NavigationStack only so the + that adds a timed test has a
+            // place to live; the content is still the mosaic.
+            NavigationStack {
+                PulseView()
+                    .navigationTitle("Pulse")
+                    .navigationBarTitleDisplayMode(.inline)
+            }
         }
     }
 }

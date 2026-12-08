@@ -5,6 +5,13 @@ struct PulseEntity: Identifiable, Decodable {
     let name: String
     let level: String
     let detail: String
+    // Set only on the tiles Alex added by hand; nil for a real check. Decoding
+    // must stay tolerant, because the OLD backend does not send them at all.
+    var kind: String?
+    var deadline: Double?
+
+    var isDeadline: Bool { kind == "deadline" }
+    var deadlineDate: Date? { deadline.map { Date(timeIntervalSince1970: $0) } }
 }
 
 struct PulseReport: Decodable {
@@ -58,10 +65,53 @@ enum PulseAPI {
     static func summary(_ r: PulseReport?) -> String {
         guard let r else { return "no data" }
         let down = r.counts["down"] ?? 0, warn = r.counts["warn"] ?? 0
+        let red = r.counts["red"] ?? 0
+        if red > 0 { return "\(red) missed" }
         if down > 0 && warn > 0 { return "\(down) down · \(warn) warn" }
         if down > 0 { return "\(down) down" }
         if warn > 0 { return "\(warn) warn" }
         return "all ok"
+    }
+}
+
+/// Add and remove the manual timed tests. Both are one HTTP call to the
+/// backend, and both report a sentence rather than an error code, because the
+/// app has to be able to say WHY nothing was added.
+enum PulseDeadlines {
+    private static func send(_ method: String, _ path: String,
+                             _ body: [String: Any]?,
+                             _ done: @escaping (String?) -> Void) {
+        guard let url = URL(string: PulseAPI.base + path) else { return done("bad address") }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.timeoutInterval = 8
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            var problem: String?
+            if let error { problem = error.localizedDescription }
+            else if code != 200 { problem = self.reason(data) ?? "HTTP \(code)" }
+            DispatchQueue.main.async { done(problem) }
+        }.resume()
+    }
+
+    private static func reason(_ data: Data?) -> String? {
+        guard let data, let o = try? JSONSerialization.jsonObject(with: data),
+              let d = o as? [String: Any] else { return nil }
+        return d["error"] as? String
+    }
+
+    static func add(name: String, deadline: Date,
+                    done: @escaping (String?) -> Void) {
+        send("POST", "/deadlines",
+             ["name": name, "deadline": deadline.timeIntervalSince1970], done)
+    }
+
+    static func remove(id: String, done: @escaping (String?) -> Void) {
+        send("DELETE", "/deadlines/" + id, nil, done)
     }
 }
 

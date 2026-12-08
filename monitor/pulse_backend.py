@@ -20,6 +20,14 @@ came first is gone: a square answers "is this fine NOW", and a past day cannot.
 Only each entity's latest result is kept, plus one day's tally, which exists so
 a single blip in the middle of a round cannot paint something broken while a
 permanent state can - see snapshot().
+
+A DEADLINE IS NOT A CHECK (Alex, 2026-12-07): a test he adds BY HAND - a name and
+a moment - is blue until that moment passes and RED from then on. It lives in
+deadlines.json, not entities.json, and the round never probes it because nothing
+out there answers: it is computed at snapshot time from the clock, which is the
+only way the turn to red lands on the right minute instead of up to INTERVAL
+seconds late. It is added and removed over HTTP (POST /deadlines, DELETE
+/deadlines/<id>) because the phone sets one and the phone only speaks HTTP.
 """
 import datetime as dt
 import json
@@ -32,11 +40,13 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "entities.json")
 STATE = os.path.join(HERE, "pulse_state.json")
+DEADLINES = os.path.join(HERE, "deadlines.json")
 PORT = int(os.environ.get("PULSE_PORT", 8461))
 INTERVAL = float(os.environ.get("PULSE_INTERVAL", 60))
 TIMEOUT = 5.0
@@ -52,6 +62,10 @@ _LAST = {}
 # /health answered "ok". `updated` comes from here, and /health turns 503 when
 # a round has not finished in STALE_AFTER seconds.
 _ROUND = {"at": 0.0}
+# The manual deadline tests: [{"id", "name", "deadline"}] with deadline in epoch
+# seconds. Kept here so the list survives a restart; the STATE below is what a
+# check DID, and this is something the person SET.
+_DEADLINES = []
 
 
 def stale_after():
@@ -137,8 +151,31 @@ def check_heartbeat(e, timeout):
     return "ok", f"{age / 3600:.1f}h old"
 
 
+def span(seconds):
+    """How far away a moment is, in the fewest characters that still say it."""
+    s = abs(int(seconds))
+    if s >= 86400:
+        return f"{s // 86400}d {s % 86400 // 3600}h"
+    if s >= 3600:
+        return f"{s // 3600}h {s % 3600 // 60:02d}m"
+    if s >= 60:
+        return f"{s // 60}m"
+    return f"{s}s"
+
+
+def check_deadline(d, timeout):
+    """A deadline is red the moment it is passed, and there is no warn window:
+    blue means "time left", and a third colour in between would answer a
+    question Alex did not ask."""
+    left = float(d["deadline"]) - time.time()
+    if left <= 0:
+        return "red", f"passed {span(left)}"
+    return "ok", f"in {span(left)}"
+
+
 CHECKS = {"http": check_http, "tcp": check_tcp, "command": check_command,
-          "disk": check_disk, "heartbeat": check_heartbeat}
+          "disk": check_disk, "heartbeat": check_heartbeat,
+          "deadline": check_deadline}
 
 
 def check_entity(e):
@@ -180,6 +217,68 @@ def record(eid, state, detail):
         _LAST[eid] = {"state": state, "detail": detail, "ts": time.time()}
 
 
+def load_deadlines():
+    global _DEADLINES
+    try:
+        with open(DEADLINES) as f:
+            _DEADLINES = [d for d in json.load(f) if "deadline" in d]
+    except Exception:                     # no file yet, or a corrupted one
+        _DEADLINES = []
+
+
+def save_deadlines():
+    tmp = DEADLINES + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(_DEADLINES, f, separators=(",", ":"))
+    os.replace(tmp, DEADLINES)
+
+
+def add_deadline(payload):
+    """{"name": str, "deadline": epoch seconds} -> the stored item.
+
+    The name is required and the moment must be a real number, because a tile
+    with no name is a square Alex cannot read later and a NaN is a run that
+    would never end. Raises ValueError with a sentence the app can show.
+    """
+    name = str(payload.get("name", "")).strip()
+    if not name:
+        raise ValueError("name required")
+    try:
+        at = float(payload.get("deadline"))
+    except (TypeError, ValueError):
+        raise ValueError("deadline required, in epoch seconds")
+    if not (0 < at < 10 * time.time()):   # also rejects nan and infinity
+        raise ValueError("deadline out of range")
+    d = {"id": uuid.uuid4().hex[:8], "name": name[:40], "deadline": at}
+    with _LOCK:
+        _DEADLINES.append(d)
+        save_deadlines()
+    return d
+
+
+def drop_deadline(did):
+    with _LOCK:
+        before = len(_DEADLINES)
+        _DEADLINES[:] = [d for d in _DEADLINES if d["id"] != did]
+        gone = len(_DEADLINES) != before
+        if gone:
+            save_deadlines()
+    return gone
+
+
+def deadline_entries():
+    """Every deadline as a tile, state computed from the clock right now."""
+    with _LOCK:
+        items = list(_DEADLINES)
+    out = []
+    for d in items:
+        state, detail = check_deadline(d, TIMEOUT)
+        out.append({"id": d["id"], "name": d["name"], "level": state,
+                    "detail": detail, "ts": int(d["deadline"]),
+                    "kind": "deadline", "deadline": d["deadline"]})
+    return out
+
+
 def snapshot():
     """The JSON the widget draws: one entry per entity, in the CONFIG's order.
 
@@ -196,12 +295,17 @@ def snapshot():
                      "detail": _LAST.get(e["id"], {}).get("detail", ""),
                      "ts": _LAST.get(e["id"], {}).get("ts", 0)}
                     for e in load_entities()]
+    # Deadlines last, and computed HERE rather than in the round: they are the
+    # only tiles that change on their own while nothing is being checked.
+    entities += deadline_entries()
     levels = [x["level"] for x in entities]
-    overall = ("down" if "down" in levels else
+    overall = ("red" if "red" in levels else
+               "down" if "down" in levels else
                "warn" if "warn" in levels else
                "ok" if entities and all(l == "ok" for l in levels) else "unknown")
     return {"app": "Pulse", "updated": _ROUND["at"], "status": overall,
-            "counts": {k: levels.count(k) for k in ("ok", "warn", "down", "skip")},
+            "counts": {k: levels.count(k)
+                       for k in ("ok", "warn", "down", "skip", "red")},
             "entities": entities}
 
 
@@ -237,33 +341,54 @@ def worker():
 
 # ---------------------------------------------------------------- HTTP
 class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        path = self.path.split("?")[0]
-        if path in ("/pulse.json", "/"):
-            body, ctype = json.dumps(snapshot()).encode(), "application/json"
-        elif path == "/health":
-            # A health that always says "ok" is not a health: it was "ok" for
-            # five hours on 2026-12-06 while the worker thread was dead.
-            age = time.time() - _ROUND["at"]
-            if age > stale_after():
-                body = f"stale: last round {age / 60:.0f} min ago".encode()
-                ctype = "text/plain"
-                self.send_response(503)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            body, ctype = b"ok", "text/plain"
-        else:
-            self.send_error(404)
-            return
-        self.send_response(200)
+    def _reply(self, code, body, ctype):
+        self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
+
+    def _json(self, code, obj):
+        self._reply(code, json.dumps(obj).encode(), "application/json")
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path in ("/pulse.json", "/"):
+            return self._json(200, snapshot())
+        if path == "/deadlines":
+            with _LOCK:
+                return self._json(200, list(_DEADLINES))
+        if path == "/health":
+            # A health that always says "ok" is not a health: it was "ok" for
+            # five hours on 2026-12-06 while the worker thread was dead.
+            age = time.time() - _ROUND["at"]
+            if age > stale_after():
+                return self._reply(503,
+                                   f"stale: last round {age / 60:.0f} min ago".encode(),
+                                   "text/plain")
+            return self._reply(200, b"ok", "text/plain")
+        self.send_error(404)
+
+    def do_POST(self):
+        """POST /deadlines {"name": ..., "deadline": epoch} -> the new item."""
+        if self.path.split("?")[0] != "/deadlines":
+            return self.send_error(404)
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            payload = json.loads(self.rfile.read(n) or b"{}")
+            return self._json(200, add_deadline(payload))
+        except (ValueError, json.JSONDecodeError) as ex:
+            return self._json(400, {"error": str(ex)})
+
+    def do_DELETE(self):
+        """DELETE /deadlines/<id>; 404 when the id is not there."""
+        path = self.path.split("?")[0]
+        if not path.startswith("/deadlines/"):
+            return self.send_error(404)
+        if not drop_deadline(path.rsplit("/", 1)[-1]):
+            return self._json(404, {"error": "no such deadline"})
+        self._json(200, {"deleted": True})
 
     def log_message(self, *a):
         pass                                  # a monitor that logs every poll
@@ -271,6 +396,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     load_state()
+    load_deadlines()
     # Stamp the round clock at startup: the first round takes a moment, and a
     # monitor that calls ITSELF stale in that moment reports "down" on a healthy
     # install (seen on 2026-12-06 - Pulse's own /health check got the 503). If

@@ -11,12 +11,17 @@ enum PulsePalette {
     static let empty = Color(red: 0x38 / 255.0, green: 0x41 / 255.0, blue: 0x4a / 255.0)
     static let down = empty
     static let ok = good[1]
+    // A missed deadline (2026-12-07): the one state that is a decision rather
+    // than a measurement, so it gets the colour that cannot be mistaken for a
+    // quiet blue or the grey cross of something that failed to answer.
+    static let red = Color(red: 0xf0 / 255.0, green: 0x4c / 255.0, blue: 0x44 / 255.0)
 
     static func fill(_ level: String) -> Color {
         switch level {
         case "ok": return ok
         case "warn": return warn
         case "down": return down
+        case "red": return red
         default: return empty
         }
     }
