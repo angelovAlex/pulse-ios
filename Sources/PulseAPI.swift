@@ -9,9 +9,11 @@ struct PulseEntity: Identifiable, Decodable {
     // must stay tolerant, because the OLD backend does not send them at all.
     var kind: String?
     var deadline: Double?
+    var note: String?
 
     var isDeadline: Bool { kind == "deadline" }
     var deadlineDate: Date? { deadline.map { Date(timeIntervalSince1970: $0) } }
+    var noteText: String { note ?? "" }
 }
 
 struct PulseReport: Decodable {
@@ -74,10 +76,31 @@ enum PulseAPI {
     }
 }
 
-/// Add and remove the manual timed tests. Both are one HTTP call to the
-/// backend, and both report a sentence rather than an error code, because the
-/// app has to be able to say WHY nothing was added.
+/// Add, edit and remove the manual timed tests. Each is one HTTP call to the
+/// backend, and each reports a sentence rather than an error code, because the
+/// app has to be able to say WHY nothing happened.
 enum PulseDeadlines {
+    static func add(name: String, deadline: Date, note: String,
+                    done: @escaping (String?) -> Void) {
+        send("POST", "/deadlines", body(name, deadline, note), done)
+    }
+
+    /// Editing reuses the same body and keeps the id, so the tile does not move
+    /// or change colour just because its name was corrected.
+    static func update(id: String, name: String, deadline: Date, note: String,
+                       done: @escaping (String?) -> Void) {
+        send("PUT", "/deadlines/" + id, body(name, deadline, note), done)
+    }
+
+    static func remove(id: String, done: @escaping (String?) -> Void) {
+        send("DELETE", "/deadlines/" + id, nil, done)
+    }
+
+    private static func body(_ name: String, _ deadline: Date,
+                             _ note: String) -> [String: Any] {
+        ["name": name, "deadline": deadline.timeIntervalSince1970, "note": note]
+    }
+
     private static func send(_ method: String, _ path: String,
                              _ body: [String: Any]?,
                              _ done: @escaping (String?) -> Void) {
@@ -102,16 +125,6 @@ enum PulseDeadlines {
         guard let data, let o = try? JSONSerialization.jsonObject(with: data),
               let d = o as? [String: Any] else { return nil }
         return d["error"] as? String
-    }
-
-    static func add(name: String, deadline: Date,
-                    done: @escaping (String?) -> Void) {
-        send("POST", "/deadlines",
-             ["name": name, "deadline": deadline.timeIntervalSince1970], done)
-    }
-
-    static func remove(id: String, done: @escaping (String?) -> Void) {
-        send("DELETE", "/deadlines/" + id, nil, done)
     }
 }
 

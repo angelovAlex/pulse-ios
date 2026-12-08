@@ -234,12 +234,22 @@ def save_deadlines():
 
 
 def add_deadline(payload):
-    """{"name": str, "deadline": epoch seconds} -> the stored item.
+    """{"name": str, "deadline": epoch seconds, "note"?: str} -> the stored item.
 
     The name is required and the moment must be a real number, because a tile
     with no name is a square Alex cannot read later and a NaN is a run that
     would never end. Raises ValueError with a sentence the app can show.
     """
+    d = {"id": uuid.uuid4().hex[:8]}
+    d.update(fields(payload))
+    with _LOCK:
+        _DEADLINES.append(d)
+        save_deadlines()
+    return d
+
+
+def fields(payload):
+    """The three things a deadline HAS, validated once for add and for edit."""
     name = str(payload.get("name", "")).strip()
     if not name:
         raise ValueError("name required")
@@ -249,11 +259,20 @@ def add_deadline(payload):
         raise ValueError("deadline required, in epoch seconds")
     if not (0 < at < 10 * time.time()):   # also rejects nan and infinity
         raise ValueError("deadline out of range")
-    d = {"id": uuid.uuid4().hex[:8], "name": name[:40], "deadline": at}
+    note = str(payload.get("note", "") or "").strip()[:200]
+    return {"name": name[:40], "deadline": at, "note": note}
+
+
+def update_deadline(did, payload):
+    """Replace a stored deadline's name / moment / note. None if no such id."""
+    new = fields(payload)
     with _LOCK:
-        _DEADLINES.append(d)
-        save_deadlines()
-    return d
+        for d in _DEADLINES:
+            if d["id"] == did:
+                d.update(new)
+                save_deadlines()
+                return d
+    return None
 
 
 def drop_deadline(did):
@@ -275,7 +294,8 @@ def deadline_entries():
         state, detail = check_deadline(d, TIMEOUT)
         out.append({"id": d["id"], "name": d["name"], "level": state,
                     "detail": detail, "ts": int(d["deadline"]),
-                    "kind": "deadline", "deadline": d["deadline"]})
+                    "kind": "deadline", "deadline": d["deadline"],
+                    "note": d.get("note", "")})
     return out
 
 
@@ -370,19 +390,33 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(200, b"ok", "text/plain")
         self.send_error(404)
 
+    def _read_json(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n) or b"{}")
+
     def do_POST(self):
-        """POST /deadlines {"name": ..., "deadline": epoch} -> the new item."""
+        """POST /deadlines {"name","deadline","note"?} -> the new item."""
         if self.path.split("?")[0] != "/deadlines":
             return self.send_error(404)
         try:
-            n = int(self.headers.get("Content-Length") or 0)
-            payload = json.loads(self.rfile.read(n) or b"{}")
-            return self._json(200, add_deadline(payload))
+            return self._json(200, add_deadline(self._read_json()))
         except (ValueError, json.JSONDecodeError) as ex:
             return self._json(400, {"error": str(ex)})
 
+    def do_PUT(self):
+        """PUT /deadlines/<id> with the same body as POST -> the edited item."""
+        path = self.path.split("?")[0]
+        if not path.startswith("/deadlines/"):
+            return self.send_error(404)
+        try:
+            d = update_deadline(path.rsplit("/", 1)[-1], self._read_json())
+        except (ValueError, json.JSONDecodeError) as ex:
+            return self._json(400, {"error": str(ex)})
+        if d is None:
+            return self._json(404, {"error": "no such deadline"})
+        self._json(200, d)
+
     def do_DELETE(self):
-        """DELETE /deadlines/<id>; 404 when the id is not there."""
         path = self.path.split("?")[0]
         if not path.startswith("/deadlines/"):
             return self.send_error(404)

@@ -18,8 +18,12 @@ struct PulseProvider: TimelineProvider {
     func getTimeline(in context: Context, completion: @escaping (Timeline<PulseEntry>) -> Void) {
         PulseAPI.fetch { report in
             let now = Date()
+            // One minute, not five: a deadline turns red on its own minute and
+            // a widget that takes five of them to show it is a widget Alex
+            // will not trust. The backend is a LAN server and a fetch is a few
+            // milliseconds, so the cost is the phone's radio, not the Mac.
             completion(Timeline(entries: [PulseEntry(date: now, report: report)],
-                                policy: .after(now.addingTimeInterval(300))))
+                                policy: .after(now.addingTimeInterval(60))))
         }
     }
 }
